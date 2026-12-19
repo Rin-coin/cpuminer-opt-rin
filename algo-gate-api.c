@@ -274,6 +274,98 @@ static void init_algo_gate( algo_gate_t* gate )
    gate->work_cmp_size           = STD_WORK_CMP_SIZE;
 }
 
+// The register function of every algorithm. Declared here because most
+// algorithms have no header for it; C23 no longer allows calling an
+// undeclared function.
+bool register_allium_algo( algo_gate_t *gate );
+bool register_anime_algo( algo_gate_t *gate );
+bool register_argon2d250_algo( algo_gate_t *gate );
+bool register_argon2d4096_algo( algo_gate_t *gate );
+bool register_argon2d500_algo( algo_gate_t *gate );
+bool register_axiom_algo( algo_gate_t *gate );
+bool register_blake2b_algo( algo_gate_t *gate );
+bool register_blake2s_algo( algo_gate_t *gate );
+bool register_blake_algo( algo_gate_t *gate );
+bool register_blakecoin_algo( algo_gate_t *gate );
+bool register_bmw512_algo( algo_gate_t *gate );
+bool register_c11_algo( algo_gate_t *gate );
+bool register_deep_algo( algo_gate_t *gate );
+bool register_dmd_gr_algo( algo_gate_t *gate );
+bool register_groestl_algo( algo_gate_t *gate );
+bool register_hex_algo( algo_gate_t *gate );
+bool register_hmq1725_algo( algo_gate_t *gate );
+bool register_jha_algo( algo_gate_t *gate );
+bool register_keccak_algo( algo_gate_t *gate );
+bool register_keccakc_algo( algo_gate_t *gate );
+bool register_lbry_algo( algo_gate_t *gate );
+bool register_lyra2h_algo( algo_gate_t *gate );
+bool register_lyra2re_algo( algo_gate_t *gate );
+bool register_lyra2rev2_algo( algo_gate_t *gate );
+bool register_lyra2rev3_algo( algo_gate_t *gate );
+bool register_lyra2z330_algo( algo_gate_t *gate );
+bool register_lyra2z_algo( algo_gate_t *gate );
+bool register_m7m_algo( algo_gate_t *gate );
+bool register_minotaur_algo( algo_gate_t *gate );
+bool register_myriad_algo( algo_gate_t *gate );
+bool register_neoscrypt_algo( algo_gate_t *gate );
+bool register_nist5_algo( algo_gate_t *gate );
+bool register_pentablake_algo( algo_gate_t *gate );
+bool register_phi1612_algo( algo_gate_t *gate );
+bool register_phi2_algo( algo_gate_t *gate );
+bool register_polytimos_algo( algo_gate_t *gate );
+bool register_power2b_algo( algo_gate_t *gate );
+bool register_quark_algo( algo_gate_t *gate );
+bool register_qubit_algo( algo_gate_t *gate );
+bool register_rin_algo_fast( algo_gate_t *gate );
+bool register_scrypt_algo( algo_gate_t *gate );
+bool register_sha256d_algo( algo_gate_t *gate );
+bool register_sha256dt_algo( algo_gate_t *gate );
+bool register_sha256q_algo( algo_gate_t *gate );
+bool register_sha256t_algo( algo_gate_t *gate );
+bool register_sha3d_algo( algo_gate_t *gate );
+bool register_sha512256d_algo( algo_gate_t *gate );
+bool register_skein2_algo( algo_gate_t *gate );
+bool register_skein_algo( algo_gate_t *gate );
+bool register_skunk_algo( algo_gate_t *gate );
+bool register_sonoa_algo( algo_gate_t *gate );
+bool register_timetravel10_algo( algo_gate_t *gate );
+bool register_timetravel_algo( algo_gate_t *gate );
+bool register_tribus_algo( algo_gate_t *gate );
+bool register_vanilla_algo( algo_gate_t *gate );
+bool register_veltor_algo( algo_gate_t *gate );
+bool register_verthash_algo( algo_gate_t *gate );
+bool register_whirlpool_algo( algo_gate_t *gate );
+bool register_whirlpoolx_algo( algo_gate_t *gate );
+bool register_x11_algo( algo_gate_t *gate );
+bool register_x11evo_algo( algo_gate_t *gate );
+bool register_x11gost_algo( algo_gate_t *gate );
+bool register_x12_algo( algo_gate_t *gate );
+bool register_x13_algo( algo_gate_t *gate );
+bool register_x13bcd_algo( algo_gate_t *gate );
+bool register_x13sm3_algo( algo_gate_t *gate );
+bool register_x14_algo( algo_gate_t *gate );
+bool register_x15_algo( algo_gate_t *gate );
+bool register_x16r_algo( algo_gate_t *gate );
+bool register_x16rt_algo( algo_gate_t *gate );
+bool register_x16rt_veil_algo( algo_gate_t *gate );
+bool register_x16rv2_algo( algo_gate_t *gate );
+bool register_x16s_algo( algo_gate_t *gate );
+bool register_x17_algo( algo_gate_t *gate );
+bool register_x20r_algo( algo_gate_t *gate );
+bool register_x21s_algo( algo_gate_t *gate );
+bool register_x22i_algo( algo_gate_t *gate );
+bool register_x25x_algo( algo_gate_t *gate );
+bool register_xevan_algo( algo_gate_t *gate );
+bool register_yescrypt_algo( algo_gate_t *gate );
+bool register_yescryptr16_algo( algo_gate_t *gate );
+bool register_yescryptr32_algo( algo_gate_t *gate );
+bool register_yescryptr8_algo( algo_gate_t *gate );
+bool register_yescryptr8g_algo( algo_gate_t *gate );
+bool register_yespower_algo( algo_gate_t *gate );
+bool register_yespower_b2b_algo( algo_gate_t *gate );
+bool register_yespowerr16_algo( algo_gate_t *gate );
+bool register_zr5_algo( algo_gate_t *gate );
+
 // Ignore warnings for not yet defined register functions
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wimplicit-function-declaration"
@@ -381,7 +473,12 @@ bool register_algo_gate( int algo, algo_gate_t *gate )
     case ALGO_YESPOWERR16:  rc = register_yespowerr16_algo   ( gate ); break;
     case ALGO_YESPOWER_B2B: rc = register_yespower_b2b_algo  ( gate ); break;
     case ALGO_ZR5:          rc = register_zr5_algo           ( gate ); break;
-    case ALGO_RINHASH:      rc = register_rin_algo           ( gate ); break;
+    /*
+     * RinHash: Use fast implementation with SIMD-optimized Argon2 dispatch.
+     * Performance: ~20-23 kH/s per thread (matches tnn-miner reference).
+     * See algo/rinhash/rinhash_fast.c for optimization details.
+     */
+    case ALGO_RINHASH:      rc = register_rin_algo_fast      ( gate ); break;
    default:
       applog(LOG_ERR,"BUG: unregistered algorithm %s.\n", algo_names[opt_algo] );
       return false;
@@ -442,7 +539,8 @@ const char* const algo_alias_map[][2] =
   { "x16r-hex",          "hex"            },
   { "yenten",            "yescryptr16"    },
   { "ziftr",             "zr5"            },
-  { "rinhash",           "rinhash"        } 
+  { "rinhash",           "rinhash"        },
+  { NULL,                NULL             }
 };
 
 // if arg is a valid alias for a known algo it is updated with the proper

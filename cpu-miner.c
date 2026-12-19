@@ -82,25 +82,6 @@
 #include <Mmsystem.h>
 #pragma comment(lib, "winmm.lib")
 #endif
-#if defined(_WIN32) || defined(_WIN64)
-    // Windows (MinGWなど) 向け：LEなので変換が必要な場合は bswap を使う
-    static inline uint32_t htole32(uint32_t x) {
-        return ((x >> 24) & 0x000000FF) |
-               ((x >> 8)  & 0x0000FF00) |
-               ((x << 8)  & 0x00FF0000) |
-               ((x << 24) & 0xFF000000);
-    }
-    static inline uint32_t htobe32(uint32_t x) {
-      return ((x >> 24) & 0x000000FF) |
-             ((x >> 8)  & 0x0000FF00) |
-             ((x << 8)  & 0x00FF0000) |
-             ((x << 24) & 0xFF000000);
-  }
-#else
-    // Linux/Unix：標準の htole32 を使う
-    #include <endian.h>
-#endif
-
 #define LP_SCANTIME		60
 
 algo_gate_t algo_gate;
@@ -138,7 +119,7 @@ int opt_param_n = 0;
 int opt_param_r = 0;
 int opt_n_threads = 0;
 bool opt_sapling = false;
-bool opt_mweb = false;     // add mweb option definition
+bool opt_mweb = false;     // --mweb, no effect: the mweb rule is always requested
 static uint64_t opt_affinity = 0xFFFFFFFFFFFFFFFFULL;  // default, use all cores
 int opt_priority = 0;  // deprecated
 int num_cpus = 1;
@@ -553,6 +534,8 @@ static bool gbt_work_decode( const json_t *val, struct work *work )
    bool rc = false;
    int i, n;
    bool segwit = false;
+   const char *mweb_hex = NULL;
+   int mweb_size = 0;
 
    tmp = json_object_get( val, "rules" );
    if ( tmp && json_is_array( tmp ) )
@@ -675,6 +658,24 @@ static bool gbt_work_decode( const json_t *val, struct work *work )
          goto out;
       }
       tx_size += (int) ( strlen( tx_hex ) / 2 );
+   }
+
+   /* MWEB extension block. While MWEB is active the last template transaction
+      is the HogEx and the block must carry the MWEB block after the
+      transactions: 0x01 (present) followed by the template's "mweb" data. */
+   tmp = json_object_get( val, "mweb" );
+   if ( tmp )
+   {
+      mweb_hex = json_string_value( tmp );
+      mweb_size = mweb_hex ? (int) strlen( mweb_hex ) : 0;
+      if ( !mweb_size || ( mweb_size & 1 ) )
+      {
+         applog( LOG_ERR, "JSON invalid mweb" );
+         goto out;
+      }
+      mweb_size /= 2;
+      if ( opt_debug )
+         applog( LOG_INFO, "GBT: MWEB block, %d bytes", mweb_size );
    }
 
    /* build coinbase transaction */
@@ -838,7 +839,8 @@ static bool gbt_work_decode( const json_t *val, struct work *work )
    }
 
    n = varint_encode( txc_vi, 1 + tx_count );
-   work->txs = (char*) malloc( 2 * ( n + cbtx_size + tx_size ) + 1 );
+   work->txs = (char*) malloc( 2 * ( n + cbtx_size + tx_size
+                                     + ( mweb_hex ? 1 + mweb_size : 0 ) ) + 1 );
    bin2hex( work->txs, txc_vi, n );
    bin2hex( work->txs + 2*n, cbtx, cbtx_size );
 
@@ -876,6 +878,11 @@ static bool gbt_work_decode( const json_t *val, struct work *work )
 
       if ( !submit_coinbase )
          strcat( work->txs, tx_hex );
+   }
+   if ( mweb_hex && !submit_coinbase )
+   {
+      strcat( work->txs, "01" );
+      strcat( work->txs, mweb_hex );
    }
    n = 1 + tx_count;
    while ( n > 1 )
@@ -1327,8 +1334,18 @@ static int share_result( int result, struct work *work,
    return 1;
 }
 
+/*
+ * Stratum submit request template with incremental ID
+ * 
+ * BUG FIX: Changed from hardcoded "id":4 to incremental ID.
+ * Some pools expect unique JSON-RPC IDs for each request and may reject
+ * or mishandle responses when IDs are reused.
+ */
 static const char *json_submit_req =
-   "{\"method\": \"mining.submit\", \"params\": [\"%s\", \"%s\", \"%s\", \"%s\", \"%s\"], \"id\":4}";
+   "{\"method\": \"mining.submit\", \"params\": [\"%s\", \"%s\", \"%s\", \"%s\", \"%s\"], \"id\":%d}";
+
+/* Counter for stratum submit request IDs (starts at 4 to continue after subscribe/authorize/extranonce) */
+static int stratum_submit_id = 4;
 
 void std_le_build_stratum_request( char *req, struct work *work )
 {
@@ -1341,7 +1358,7 @@ void std_le_build_stratum_request( char *req, struct work *work )
    bin2hex( noncestr, (char*)(&nonce), sizeof(uint32_t) );
    xnonce2str = abin2hex( work->xnonce2, work->xnonce2_len );
    snprintf( req, JSON_BUF_LEN, json_submit_req, rpc_user, work->job_id,
-             xnonce2str, ntimestr, noncestr );
+             xnonce2str, ntimestr, noncestr, stratum_submit_id++ );
    free( xnonce2str );
 }
 
@@ -1357,7 +1374,7 @@ void std_be_build_stratum_request( char *req, struct work *work )
    bin2hex( noncestr, (char*)(&nonce), sizeof(uint32_t) );
    xnonce2str = abin2hex( work->xnonce2, work->xnonce2_len );
    snprintf( req, JSON_BUF_LEN, json_submit_req, rpc_user, work->job_id,
-             xnonce2str, ntimestr, noncestr );
+             xnonce2str, ntimestr, noncestr, stratum_submit_id++ );
    free( xnonce2str );
 }
 
@@ -1484,13 +1501,21 @@ static bool submit_upstream_work( CURL *curl, struct work *work )
    {
       char *req = NULL;
       json_t *val, *res;
+      int err = 0;
 
       req = algo_gate.malloc_txs_request( work );
-      val = json_rpc_call( curl, rpc_url, rpc_userpass, req, NULL, 0 );
+      val = json_rpc_call( curl, rpc_url, rpc_userpass, req, &err, 0 );
       free( req );
 
       if ( unlikely( !val ) )
       {
+         // A negative code is a JSON-RPC error from the node (e.g. -22 block
+         // decode failed): resending the same block cannot succeed.
+         if ( err < 0 )
+         {
+            share_result( false, work, "submitblock error, see above" );
+            return true;
+         }
          applog( LOG_ERR, "submit_upstream_work json_rpc_call failed" );
          return false;
       }
@@ -1527,8 +1552,10 @@ const char *getwork_req =
 
 #define GBT_CAPABILITIES "[\"coinbasetxn\", \"coinbasevalue\", \"longpoll\", \"workid\"]"
 
-#define GBT_RULES "[\"segwit\"]"
-#define GBT_MWEB_RULES "[\"segwit\", \"mweb\"]"
+// Litecoin-derived nodes with MWEB (Rincoin, Litecoin) refuse getblocktemplate
+// unless the client names both rules, at every height. Nodes without MWEB ignore
+// the unknown rule. gbt_work_decode handles the template's "mweb" field.
+#define GBT_RULES "[\"segwit\", \"mweb\"]"
 
 static const char *gbt_req =
    "{\"method\": \"getblocktemplate\", \"params\": [{\"capabilities\": "
@@ -1536,13 +1563,6 @@ static const char *gbt_req =
 const char *gbt_lp_req =
    "{\"method\": \"getblocktemplate\", \"params\": [{\"capabilities\": "
    GBT_CAPABILITIES ", \"rules\": " GBT_RULES ", \"longpollid\": \"%s\"}], \"id\":0}\r\n";
-
-static const char *gbt_mweb_req =
-"{\"method\": \"getblocktemplate\", \"params\": [{\"capabilities\": "
-GBT_CAPABILITIES ", \"rules\": " GBT_MWEB_RULES "}], \"id\":0}\r\n";
-const char *gbt_lp_mweb_req =
-"{\"method\": \"getblocktemplate\", \"params\": [{\"capabilities\": "
-GBT_CAPABILITIES ", \"rules\": " GBT_MWEB_RULES ", \"longpollid\": \"%s\"}], \"id\":0}\r\n";
 
 
 static bool get_upstream_work( CURL *curl, struct work *work )
@@ -1554,15 +1574,10 @@ static bool get_upstream_work( CURL *curl, struct work *work )
 
 start:
    gettimeofday( &tv_start, NULL );
-   if ( opt_mweb )
-      val = json_rpc_call( curl, rpc_url, rpc_userpass,
-                 have_gbt ? gbt_mweb_req : getwork_req, &err,
-                           have_gbt ? JSON_RPC_QUIET_404 : 0);
-   else
-      val = json_rpc_call( curl, rpc_url, rpc_userpass,
-      have_gbt ? gbt_req : getwork_req, &err,
-                have_gbt ? JSON_RPC_QUIET_404 : 0);
- 
+   val = json_rpc_call( curl, rpc_url, rpc_userpass,
+                        have_gbt ? gbt_req : getwork_req, &err,
+                        have_gbt ? JSON_RPC_QUIET_404 : 0 );
+
    gettimeofday( &tv_end, NULL );
 
    if ( have_stratum )
@@ -1884,11 +1899,29 @@ static void update_submit_stats( struct work *work, const void *hash )
 bool submit_solution( struct work *work, const void *hash,
                       struct thr_info *thr )
 {
-// Job went stale during hashing of a valid share.
-//   if ( !opt_quiet && work_restart[ thr->id ].restart )
-//      applog( LOG_INFO, CL_LBL "Share may be stale, submitting anyway..." CL_N );
-   
    work->sharediff = hash_to_diff( hash );
+   
+   // Check if work has been superseded by a new job (stale work check)
+   char *current_job_id = NULL;
+   pthread_rwlock_rdlock( &g_work_lock );
+   bool is_stale = ( work->job_id && g_work.job_id && 
+                     strcmp( work->job_id, g_work.job_id ) != 0 );
+   // g_work.job_id may be replaced as soon as the lock is released.
+   if ( unlikely( is_stale && opt_debug ) )
+      current_job_id = strdup( g_work.job_id );
+   pthread_rwlock_unlock( &g_work_lock );
+   
+   if ( unlikely( is_stale ) )
+   {
+      if ( current_job_id )
+      {
+         applog( LOG_INFO, "Share discarded: stale job (work=%s current=%s)",
+                 work->job_id, current_job_id );
+         free( current_job_id );
+      }
+      return false;
+   }
+   
    if ( likely( submit_work( thr, work ) ) )
    {
      update_submit_stats( work, hash );
@@ -1989,24 +2022,29 @@ static bool wanna_mine(int thr_id)
 
 // Common target functions, default usually listed first.
 
+#include "algo/sha/sph_sha2.h"
+
 // default, double sha256 for root hash
 void sha256d_gen_merkle_root( char* merkle_root, struct stratum_ctx* sctx )
 {
-  sha256d( merkle_root, sctx->job.coinbase, (int) sctx->job.coinbase_size );
+  sph_sha256_full( merkle_root, sctx->job.coinbase, (int) sctx->job.coinbase_size );
+  sph_sha256_full( merkle_root, merkle_root, 32 );
   for ( int i = 0; i < sctx->job.merkle_count; i++ )
   {
      memcpy( merkle_root + 32, sctx->job.merkle[i], 32 );
-     sha256d( merkle_root, merkle_root, 64 );
+     sph_sha256_full( merkle_root, merkle_root, 64 );
+     sph_sha256_full( merkle_root, merkle_root, 32 );
   }
 }
 // single sha256 root hash
 void sha256_gen_merkle_root( char* merkle_root, struct stratum_ctx* sctx )
 {
-  sha256_full( merkle_root, sctx->job.coinbase, (int)sctx->job.coinbase_size );
+  sph_sha256_full( merkle_root, sctx->job.coinbase, (int)sctx->job.coinbase_size );
   for ( int i = 0; i < sctx->job.merkle_count; i++ )
   {
      memcpy( merkle_root + 32, sctx->job.merkle[i], 32 );
-     sha256d( merkle_root, merkle_root, 64 );
+       sph_sha256_full( merkle_root, merkle_root, 64 );
+       sph_sha256_full( merkle_root, merkle_root, 32 );
   }
 }
 
@@ -2056,9 +2094,12 @@ static void stratum_gen_work( struct stratum_ctx *sctx, struct work *g_work )
    g_work->xnonce2_len = sctx->xnonce2_size;
    g_work->xnonce2 = (uchar*) realloc( g_work->xnonce2, sctx->xnonce2_size );
    memcpy( g_work->xnonce2, sctx->job.xnonce2, sctx->xnonce2_size );
+
    algo_gate.build_extraheader( g_work, sctx );
+
    net_diff = nbits_to_diff( g_work->data[ algo_gate.nbits_index ] );
    algo_gate.set_work_data_endian( g_work );
+
    g_work->height = sctx->block_height;
    g_work->targetdiff = sctx->job.diff
                            / ( opt_target_factor * opt_diff_factor );
@@ -2075,6 +2116,9 @@ static void stratum_gen_work( struct stratum_ctx *sctx, struct work *g_work )
 
    pthread_mutex_unlock( &sctx->work_lock );
    pthread_rwlock_unlock( &g_work_lock );
+
+   if ( opt_debug )
+      applog( LOG_DEBUG, "stratum_gen_work: locks released" );
 
    pthread_mutex_lock( &stats_lock );
 
@@ -2460,8 +2504,6 @@ void restart_threads(void)
 {
 	for ( int i = 0; i < opt_n_threads; i++)
 		work_restart[i].restart = 1;
-   if ( opt_debug )
-      applog( LOG_INFO, "Threads restarted for new work."); 
 }
 
 json_t *std_longpoll_rpc_call( CURL *curl, int *err, char* lp_url )
@@ -2470,15 +2512,8 @@ json_t *std_longpoll_rpc_call( CURL *curl, int *err, char* lp_url )
    char *req = NULL;
    if (have_gbt)
    {
-       if (opt_mweb) {
-          req = (char*) malloc( strlen(gbt_lp_mweb_req) + strlen(lp_id) + 1 );
-          sprintf( req, gbt_lp_mweb_req, lp_id );
-       }
-       else
-       {
-          req = (char*) malloc( strlen(gbt_lp_req) + strlen(lp_id) + 1 );
-          sprintf( req, gbt_lp_req, lp_id );
-       }
+      req = (char*) malloc( strlen(gbt_lp_req) + strlen(lp_id) + 1 );
+      sprintf( req, gbt_lp_req, lp_id );
    }
    val = json_rpc_call( curl, rpc_url, rpc_userpass, getwork_req, err,
                         JSON_RPC_LONGPOLL );
@@ -2710,6 +2745,7 @@ void std_build_extraheader( struct work* g_work, struct stratum_ctx* sctx )
    uchar merkle_tree[64] = { 0 };
 
    algo_gate.gen_merkle_root( merkle_tree, sctx );
+
    algo_gate.build_block_header( g_work, le32dec(sctx->job.version),
           (uint32_t*) sctx->job.prevhash, (uint32_t*) merkle_tree,
           swab32(le32dec(sctx->job.ntime)), swab32(le32dec(sctx->job.nbits)),
@@ -2791,8 +2827,8 @@ static void *stratum_thread(void *userdata )
             applog(LOG_BLUE,"Stratum connection established" );
             if ( stratum.new_job )   // prime first job
             {
-               stratum_down = false;
                stratum_gen_work( &stratum, &g_work );
+               stratum_down = false;
             }
          }
       }
@@ -2802,7 +2838,6 @@ static void *stratum_thread(void *userdata )
       {
          if ( likely( s = stratum_recv_line( &stratum ) ) )
          {
-            stratum_down = false;
             if ( likely( !stratum_handle_method( &stratum, s ) ) )
                stratum_handle_response( s );
             free( s );
@@ -2865,7 +2900,10 @@ static void *stratum_thread(void *userdata )
          } // stratum_keepalive
 
          if ( stratum.new_job && !stratum_need_reset )
+         {
             stratum_gen_work( &stratum, &g_work );
+            stratum_down = false;
+         }
 
       } // stratum_need_reset
    }  // loop
@@ -3617,7 +3655,7 @@ void parse_arg(int key, char *arg )
       exit(0);
 	case 'h':   // help
 		show_usage_and_exit(0);
-   case 1032:  // --mweb
+   case 1032:  // --mweb, kept so existing command lines keep working
       opt_mweb = true;
       break;
    default:

@@ -504,6 +504,9 @@ struct stratum_ctx {
 
    int block_height;
    bool new_job;  
+   // A job has been received on the current connection. Cleared when the
+   // connection is closed: the job of an earlier connection is of no use.
+   bool have_job;
 } __attribute__ ((aligned (64)));
 
 bool stratum_socket_full(struct stratum_ctx *sctx, int timeout);
@@ -971,7 +974,7 @@ Options:\n\
       --max-temp=N      only mine if cpu temp is less than specified value (linux)\n\
       --max-rate=N[KMG] only mine if net hashrate is less than specified value\n\
       --max-diff=N      only mine if net difficulty is less than specified value\n\
-      --mweb            enable MWEB support\n\
+      --mweb            no effect, the MWEB rule is always requested in solo mode\n\
   -c, --config=FILE     load a JSON-format configuration file\n\
       --data-file=FILE  path and name of data file\n\
       --verify          enable additional time consuming start up tests\n\

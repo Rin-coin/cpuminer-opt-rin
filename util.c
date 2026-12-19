@@ -636,8 +636,9 @@ json_t *json_rpc_call(CURL *curl, const char *url,
 	rc = curl_easy_perform(curl);
 	if (curl_err != NULL)
 		*curl_err = rc;
+	http_rc = 0;
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_rc);
 	if (rc) {
-		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_rc);
 		if (!((flags & JSON_RPC_LONGPOLL) && rc == CURLE_OPERATION_TIMEDOUT) &&
 		    !((flags & JSON_RPC_QUIET_404) && http_rc == 404))
 			applog(LOG_ERR, "HTTP request failed: %s", curl_err_str);
@@ -692,32 +693,36 @@ json_t *json_rpc_call(CURL *curl, const char *url,
 		&& !(flags & JSON_RPC_IGNOREERR))) {
 
 		char *s = NULL;
+		long code = 0;
 
 		if (err_val) {
 			s = json_dumps(err_val, 0);
 			json_t *msg = json_object_get(err_val, "message");
 			json_t *err_code = json_object_get(err_val, "code");
-			if (curl_err && json_integer_value(err_code))
-				*curl_err = (int)json_integer_value(err_code);
+			code = (long)json_integer_value(err_code);
+			if (curl_err && code)
+				*curl_err = (int)code;
 
 			if (msg && json_is_string(msg)) {
 				free(s);
 				s = strdup(json_string_value(msg));
 				if (have_longpoll && s && !strcmp(s, "method not getwork")) {
-					json_decref(err_val);
+					json_decref(val);
 					free(s);
 					goto err_out;
 				}
 			}
-			json_decref(err_val);
 		}
 		else
 			s = strdup("(unknown reason)");
 
-		if (!curl_err || opt_debug)
-			applog(LOG_ERR, "JSON-RPC call failed: %s", s);
+		// Show the node's reason, e.g. a getblocktemplate refusal. Only the
+		// method-not-found probe of the getwork fallback stays quiet.
+		if (!((flags & JSON_RPC_QUIET_404) && http_rc == 404) || opt_debug)
+			applog(LOG_ERR, "JSON-RPC call failed: %s (code %ld)", s, code);
 
 		free(s);
+		json_decref(val);
 
 		goto err_out;
 	}
@@ -1672,6 +1677,13 @@ void stratum_disconnect(struct stratum_ctx *sctx)
 		sctx->sockbuf[0] = '\0';
 	}
 	pthread_mutex_unlock(&sctx->sock_lock);
+
+	/* Forget the job of this connection, the pool will not accept shares
+	   for it on the next one. */
+	pthread_mutex_lock(&sctx->work_lock);
+	sctx->new_job = false;
+	sctx->have_job = false;
+	pthread_mutex_unlock(&sctx->work_lock);
 }
 
 static const char *get_stratum_session_id(json_t *val)
@@ -2126,6 +2138,7 @@ static bool stratum_notify(struct stratum_ctx *sctx, json_t *params)
 	hex2bin( sctx->job.ntime, stime, 4 );
 	sctx->job.clean = clean;
 	sctx->job.diff = sctx->next_diff;
+	sctx->have_job = true;
 
 	pthread_mutex_unlock( &sctx->work_lock );
 
@@ -2145,6 +2158,26 @@ static bool stratum_set_difficulty(struct stratum_ctx *sctx, json_t *params)
 
 	pthread_mutex_lock(&sctx->work_lock);
 	sctx->next_diff = diff;
+	/*
+	 * BUG FIX: Apply difficulty change immediately to current job
+	 * 
+	 * Some pools (e.g., Rincoin pools) send difficulty changes without
+	 * accompanying job notifications. Without this fix, the miner would
+	 * continue mining at the old difficulty until the next job, potentially
+	 * submitting shares that the pool rejects as too easy.
+	 *
+	 * However, some pools send mining.set_difficulty before the first
+	 * mining.notify. In that case we must not force a work rebuild yet,
+	 * because the job fields are still incomplete and generating work from
+	 * them can crash the miner on startup. The same holds after a reconnect:
+	 * the job fields are complete then, but they belong to the previous
+	 * connection and the pool rejects shares for that job.
+	 */
+	sctx->job.diff = diff;
+	if (sctx->have_job)
+		sctx->new_job = true;  /* Signal work regeneration with new target */
+	else if (opt_debug)
+		applog(LOG_DEBUG, "Stratum difficulty %g received before first job", diff);
 	pthread_mutex_unlock(&sctx->work_lock);
 	return true;
 }

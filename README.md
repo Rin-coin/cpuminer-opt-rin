@@ -33,6 +33,51 @@ reading.
 See file RELEASE_NOTES for change log and INSTALL_LINUX or INSTALL_WINDOWS
 for compile instructions.
 
+Release builds of this fork
+---------------------------
+
+This fork adds the RinHash algorithm (Rincoin). Its releases contain one
+binary per system:
+
+    Linux x86-64, Windows x86-64    every CPU from SSE2 to AVX-512
+    Linux ARM64                     ARMv8-A with NEON
+    macOS ARM64                     Apple M1 and newer
+
+The x86-64 binary holds the whole miner four times, compiled for SSE2, SSE4.2,
+AVX2 and AVX-512, and uses the best version the CPU supports. The first line
+it prints says which one. Setting the environment variable CPUMINER_LEVEL to
+1, 2, 3 or 4 selects a lower one.
+
+The Linux binaries need glibc 2.35 or newer and nothing else: libcurl with
+OpenSSL, zlib, jansson and gmp are linked in. The Windows binary is a single
+exe without DLLs; its libcurl uses the TLS code of Windows. The macOS binary
+uses the libcurl that comes with macOS.
+
+A build for the machine it runs on is still the fastest for algorithms that
+use AES or SHA instructions: ./build.sh.
+
+Versions
+
+The version is the cpuminer-opt version the fork is based on, followed by the
+number of the Rincoin release on that base: 25.3-rin.2 is the second release
+based on cpuminer-opt 25.3. The number starts again at 1 when the fork moves
+to a newer cpuminer-opt. The version is set in configure.ac; the miner prints
+it and sends it to the pool.
+
+Build workflow
+
+.github/workflows/build.yml builds and checks all four binaries for every
+push and pull request. To make a release, set the version in configure.ac,
+run autoconf, and push the tag v<version> for a commit on master, for example
+v25.3-rin.2. The workflow then collects the four archives and their checksums
+in a draft release, which is published by hand. A tag v<version>-rc<number>
+gives a pre-release of the same version.
+
+build-multiarch.sh builds the x86-64 binary; it needs gcc 12 or newer.
+test/ci-static-deps.sh builds the static libcurl. test/rinhash_bench.c
+verifies RinHash against the public BLAKE3 and Argon2 code and measures it,
+see test/build_rinhash_bench.sh.
+
 Requirements
 ------------
 
