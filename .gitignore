@@ -62,5 +62,6 @@ compat/curl-for-windows/
 !/test/*.sh
 .dirstamp
 /build-multiarch/
+/deps/
 /.worktree/
 /dist/

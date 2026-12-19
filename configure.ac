@@ -1,4 +1,4 @@
-AC_INIT([cpuminer-opt], [25.3])
+AC_INIT([cpuminer-opt], [25.3-rin.2])
 
 AC_PREREQ([2.59c])
 AC_CANONICAL_SYSTEM
@@ -107,7 +107,9 @@ if test -n "$with_curl" ; then
    LIBCURL_CFLAGS="$LIBCURL_CFLAGS -I$with_curl/include"
    LIBCURL_CPPFLAGS="$LIBCURL_CPPFLAGS -I$with_curl/include"
    LIBCURL_LDFLAGS="-L$with_curl/lib $LIBCURL_LDFLAGS"
-   LIBCURL="-lcurl -lz"
+   # LIBCURL can be given to configure, for a static libcurl the output of
+   # "curl-config --static-libs".
+   test -n "$LIBCURL" || LIBCURL="-lcurl -lz"
 fi
 
 CFLAGS="$CFLAGS $LIBCURL_CFLAGS"

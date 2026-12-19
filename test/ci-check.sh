@@ -6,7 +6,9 @@
 # For every build directory the RinHash verification tool is built and run:
 # it compares the optimized code with the public BLAKE3 and Argon2 APIs. The
 # miner itself is then run in benchmark mode; a multi-level binary is run
-# once per CPU level this machine supports.
+# once per CPU level this machine supports (m7m is there because it uses
+# gmp). Last, the miner connects to a local TLS server as to a stratum+ssl
+# pool, which shows that the TLS code linked into it works.
 set -euo pipefail
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 MINER=$1
@@ -63,11 +65,44 @@ if [ -n "$max" ]; then
    for level in $( seq 1 "$max" ); do
       echo "== miner at CPU level $level of $max"
       export CPUMINER_LEVEL=$level
-      for algo in rinhash sha256d x11 keccak argon2d500; do run_miner $algo; done
+      for algo in rinhash sha256d x11 keccak argon2d500 m7m; do run_miner $algo; done
    done
    unset CPUMINER_LEVEL
 else
    echo "== miner"
-   for algo in rinhash sha256d x11 keccak argon2d500; do run_miner $algo; done
+   for algo in rinhash sha256d x11 keccak argon2d500 m7m; do run_miner $algo; done
 fi
+# The server prints what it decrypts; the first stratum request of the miner
+# must appear.
+tls_check() {
+   local dir port=39443 server miner i ok=0
+   dir=$(mktemp -d)
+   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost \
+      -keyout "$dir/key.pem" -out "$dir/cert.pem" > /dev/null 2>&1
+   # The server stops when its input ends, so give it one that stays open.
+   openssl s_server -accept $port -cert "$dir/cert.pem" -key "$dir/key.pem" \
+      -quiet < <( sleep 40 ) > "$dir/server.log" 2>&1 &
+   server=$!
+   sleep 1
+   # shellcheck disable=SC2086
+   "$MINER" -a sha256d -o stratum+ssl://127.0.0.1:$port -u test -p test -t 1 \
+      $MINER_ARGS > "$LOG" 2>&1 &
+   miner=$!
+   for i in $( seq 1 30 ); do
+      if grep -aq "mining.subscribe.*cpuminer-opt" "$dir/server.log"; then ok=1; break; fi
+      sleep 1
+   done
+   kill $miner $server 2> /dev/null || true
+   wait $miner $server 2> /dev/null || true
+   if [ $ok = 1 ]; then
+      echo "   received: $( grep -a "mining.subscribe" "$dir/server.log" | head -1 | tr -d '\r' )"
+      rm -rf "$dir"
+   else
+      tail -20 "$LOG"; tail -5 "$dir/server.log"
+      echo "FAILED: the TLS server did not receive the subscribe request of the miner"; exit 1
+   fi
+}
+echo "== stratum over TLS"
+tls_check
+
 echo "all checks passed"
