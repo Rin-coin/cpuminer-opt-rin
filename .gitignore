@@ -50,3 +50,18 @@ sign.sh
 compat/curl-for-windows/
 
 .vscode/
+
+*~
+*.a
+
+# local build/packaging leftovers
+/gmp.h
+/release/
+/test/*
+!/test/*.c
+!/test/*.sh
+.dirstamp
+/build-multiarch/
+/deps/
+/.worktree/
+/dist/

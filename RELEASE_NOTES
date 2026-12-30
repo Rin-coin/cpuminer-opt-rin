@@ -75,6 +75,24 @@ If not what makes it happen or not happen?
 Change Log
 ----------
 
+v25.3-rin.2
+
+Rincoin releases are numbered <cpuminer-opt version>-rin.<n>, see README.md.
+
+RinHash: hashes 2, 4 or 8 nonces at a time (SSE2/NEON, AVX2, AVX-512) with
+an Argon2 memory fill written for the RinHash parameters. The code is
+checked against the reference implementation when the miner starts.
+Solo mining: the mweb rule is always requested and the MWEB block is
+submitted, the error text of the node is shown.
+Stratum: a new difficulty applies at once, shares of a replaced job are not
+submitted, mining.submit requests have increasing ids, the job of a closed
+connection is forgotten.
+Release binaries: one x86-64 binary for all CPUs from SSE2 to AVX-512,
+builds for Linux ARM64 and macOS ARM64, libcurl linked statically on Linux
+and Windows.
+Build: a workflow builds and checks every push and pull request and makes
+a draft release for a version tag.
+
 v25.3
 
 #442, #443: Fixed a regression in Makefile.am.

@@ -1,0 +1,256 @@
+# Builds and checks cpuminer-opt-rin for four platforms.
+#
+#   push to a branch, pull request, manual start
+#       The four builds and their checks. The archives are kept as workflow
+#       artifacts.
+#
+#   push of a tag v<version> or v<version>-rc<number>
+#       The same, then a draft release with the archives. <version> must be
+#       the version in configure.ac and the tagged commit must be on master.
+#       A tag with -rc gives a pre-release. Publishing the draft is done by
+#       hand.
+
+name: Build
+
+on:
+  push:
+    branches: [ '**' ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  # Names the build: the tag for a release, v<version>-dev.<commit> otherwise.
+  # A tag that does not fit stops the workflow here.
+  version:
+    runs-on: ubuntu-22.04
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: name
+        run: |
+          name=$(test/ci-package.sh --name)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "Build name: $name" >> "$GITHUB_STEP_SUMMARY"
+
+  # One binary with the whole miner compiled for four CPU levels (SSE2,
+  # SSE4.2, AVX2, AVX-512); it picks one when it starts. See
+  # build-multiarch.sh. Everything but the C library is linked statically.
+  linux-x86_64:
+    needs: version
+    runs-on: ubuntu-22.04
+    env:
+      BUILD_NAME: ${{ needs.version.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-12 g++-12 autoconf automake \
+               libssl-dev libjansson-dev libgmp-dev zlib1g-dev
+      - name: Static libraries
+        run: CC=gcc-12 test/ci-static-deps.sh "$PWD/deps"
+      - name: Build
+        run: |
+          export CPPFLAGS="$(deps/bin/curl-config --cflags)"
+          export LIBCURL="$(deps/bin/curl-config --static-libs)"
+          export LDFLAGS="-static-libgcc -static-libstdc++"
+          CC=gcc-12 CXX=g++-12 CONFIGURE_ARGS="--with-curl=$PWD/deps" ./build-multiarch.sh
+          strip -s build-multiarch/cpuminer
+      - name: Test
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          # Level 4 objects can only run here if the runner has AVX-512.
+          ALLOW_ILLEGAL=1 test/ci-check.sh build-multiarch/cpuminer \
+             build-multiarch/l1 build-multiarch/l2 build-multiarch/l3 build-multiarch/l4
+          ldd build-multiarch/cpuminer
+      - name: Package
+        run: test/ci-package.sh linux-x86_64 build-multiarch/cpuminer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  linux-arm64:
+    needs: version
+    runs-on: ubuntu-22.04-arm
+    env:
+      BUILD_NAME: ${{ needs.version.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake \
+               libssl-dev libjansson-dev libgmp-dev zlib1g-dev
+      - name: Static libraries
+        run: test/ci-static-deps.sh "$PWD/deps"
+      - name: Build
+        run: |
+          ./autogen.sh
+          # Baseline ARMv8-A: NEON, no crypto extensions, so that boards
+          # like the Raspberry Pi 4 can run it.
+          ./configure CFLAGS="-O3 -march=armv8-a -Wall" \
+             --with-curl="$PWD/deps" \
+             CPPFLAGS="$(deps/bin/curl-config --cflags)" \
+             LIBCURL="$(deps/bin/curl-config --static-libs)" \
+             LDFLAGS="-static-libgcc -static-libstdc++"
+          make -j "$(nproc)"
+          strip -s cpuminer
+      - name: Test
+        run: |
+          grep -m1 -i 'model name\|CPU part' /proc/cpuinfo || true
+          test/ci-check.sh ./cpuminer .
+          ldd ./cpuminer
+      - name: Package
+        run: test/ci-package.sh linux-arm64 cpuminer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  # libcurl is part of macOS and is used as it is; jansson and gmp are
+  # linked statically.
+  macos-arm64:
+    needs: version
+    runs-on: macos-15
+    env:
+      BUILD_NAME: ${{ needs.version.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: brew install autoconf automake libtool gmp jansson
+      - name: Build
+        run: |
+          mkdir static
+          cp "$(brew --prefix gmp)/lib/libgmp.a" "$(brew --prefix jansson)/lib/libjansson.a" static/
+          ./autogen.sh
+          ./configure CFLAGS="-O3 -mcpu=apple-m1 -Wall" LDFLAGS="-L$PWD/static" --with-curl
+          make -j "$(sysctl -n hw.ncpu)"
+          strip cpuminer
+      - name: Test
+        run: |
+          sysctl -n machdep.cpu.brand_string
+          test/ci-check.sh ./cpuminer .
+          otool -L ./cpuminer
+      - name: Package
+        run: test/ci-package.sh macos-arm64 cpuminer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  # Same multi-level binary as on Linux, built with MinGW-w64 under MSYS2 and
+  # linked statically: one exe, no DLLs. libcurl uses the TLS code of Windows.
+  windows-x86_64:
+    needs: version
+    runs-on: windows-latest
+    env:
+      BUILD_NAME: ${{ needs.version.outputs.name }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Keep line endings as they are
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel autoconf automake zip openssl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-jansson
+            mingw-w64-ucrt-x86_64-gmp
+            mingw-w64-ucrt-x86_64-zlib
+      - name: Static libraries
+        run: test/ci-static-deps.sh "$PWD/deps"
+      - name: Build
+        run: |
+          # gmp.h of MSYS2 declares the functions as imports from the DLL;
+          # __GMP_WITHIN_GMP turns that off for the static library.
+          export CPPFLAGS="$(deps/bin/curl-config --cflags) -D__GMP_WITHIN_GMP"
+          export LIBCURL="$(deps/bin/curl-config --static-libs)"
+          export LDFLAGS="-static"
+          CONFIGURE_ARGS="--with-curl=$PWD/deps" ./build-multiarch.sh
+          strip -s build-multiarch/cpuminer.exe
+      - name: Test
+        run: |
+          ALLOW_ILLEGAL=1 test/ci-check.sh build-multiarch/cpuminer.exe \
+             build-multiarch/l1 build-multiarch/l2 build-multiarch/l3 build-multiarch/l4
+          ldd build-multiarch/cpuminer.exe
+      - name: Package
+        run: test/ci-package.sh windows-x86_64 build-multiarch/cpuminer.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ version, linux-x86_64, linux-arm64, macos-arm64, windows-x86_64 ]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          tag: ${{ needs.version.outputs.name }}
+        run: |
+          cd dist
+          sha256sum cpuminer-opt-rin-* > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "cpuminer-opt-rin $tag, built from commit $GITHUB_SHA."
+            echo
+            echo "| Download | System | Contents |"
+            echo "|---|---|---|"
+            echo "| \`cpuminer-opt-rin-$tag-linux-x86_64.tar.gz\` | Linux, x86-64, glibc 2.35 or newer | one binary for every CPU from SSE2 to AVX-512 |"
+            echo "| \`cpuminer-opt-rin-$tag-windows-x86_64.zip\` | Windows 10 or newer, x86-64 | one exe for every CPU from SSE2 to AVX-512, no DLLs |"
+            echo "| \`cpuminer-opt-rin-$tag-linux-arm64.tar.gz\` | Linux, ARM64, glibc 2.35 or newer | ARMv8-A with NEON |"
+            echo "| \`cpuminer-opt-rin-$tag-macos-arm64.tar.gz\` | macOS on Apple Silicon | Apple M1 and newer |"
+            echo
+            echo "The x86-64 binaries contain the miner four times, compiled for SSE2, SSE4.2, AVX2 and AVX-512, and use the best one the CPU supports. The first line they print says which."
+            echo
+            echo "The Linux and Windows binaries need no other libraries than those of the system: libcurl and the other libraries are linked in. On macOS remove the download quarantine first: \`xattr -d com.apple.quarantine cpuminer\`."
+            echo
+            echo "\`SHA256SUMS\` lists the checksums of the archives."
+          } > ../notes.md
+          # A draft of the same tag from an earlier run is replaced; a
+          # published release is never touched.
+          state=$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null || true)
+          if [ "$state" = false ]; then
+             echo "release $tag is already published" >&2
+             exit 1
+          fi
+          if [ "$state" = true ]; then
+             gh release delete "$tag" --yes
+          fi
+          prerelease=
+          case "$tag" in *-rc*) prerelease=--prerelease ;; esac
+          gh release create "$tag" --draft --verify-tag $prerelease \
+             --title "cpuminer-opt-rin $tag" --notes-file ../notes.md \
+             cpuminer-opt-rin-* SHA256SUMS
